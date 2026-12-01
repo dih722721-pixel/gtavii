@@ -1,0 +1,1044 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>GTA: North Platte 3D + Radio</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body { background: #000; color: #fff; font-family: 'Segoe UI', Tahoma, sans-serif; overflow: hidden; }
+  #ui-overlay {
+    position: fixed; top: 15px; right: 20px; text-align: right;
+    pointer-events: none; text-shadow: 2px 2px 0 #000, -1px -1px 0 #000; z-index: 10;
+  }
+  #money { font-size: 30px; font-weight: 900; color: #4ade80; }
+  #stars { font-size: 26px; color: #facc15; letter-spacing: 3px; margin: 4px 0; }
+  #hp-bar-wrap { width: 190px; height: 14px; background: #333; border: 2px solid #000; margin-left: auto; }
+  #hp-bar { width: 100%; height: 100%; background: #ef4444; transition: width 0.1s; }
+  #district { font-size: 18px; font-weight: bold; color: #38bdf8; margin-top: 8px; text-transform: uppercase; }
+  #mission { font-size: 14px; color: #fde047; margin-top: 4px; max-width: 280px; }
+
+  #radio-hud {
+    position: fixed; top: 15px; left: 15px; background: rgba(0,0,0,0.75);
+    padding: 10px 14px; border-radius: 8px; border: 2px solid #facc15;
+    cursor: pointer; z-index: 15; min-width: 240px;
+    transition: transform 0.08s;
+  }
+  #radio-hud:hover { background: rgba(20,20,20,0.9); }
+  #radio-label { font-size: 11px; color: #9ca3af; letter-spacing: 1px; font-weight: bold; }
+  #radio-station { font-size: 16px; font-weight: 800; color: #facc15; margin-top: 2px; }
+  #radio-genre { font-size: 12px; color: #38bdf8; }
+
+  #radio-popup {
+    position: fixed; top: 28px; left: 50%; transform: translateX(-50%);
+    background: rgba(0,0,0,0.85); border: 2px solid #facc15; border-radius: 10px;
+    padding: 12px 28px; text-align: center; z-index: 20; pointer-events: none;
+    opacity: 0; transition: opacity 0.25s;
+  }
+  #radio-popup.show { opacity: 1; }
+  #radio-popup h2 { color: #facc15; font-size: 22px; }
+  #radio-popup p { color: #e5e7eb; font-size: 13px; margin-top: 2px; }
+
+  #controls {
+    position: fixed; bottom: 15px; right: 20px; background: rgba(0,0,0,0.72);
+    padding: 10px 14px; border-radius: 6px; font-size: 13px; line-height: 1.5;
+    border: 1px solid #444; pointer-events: none; z-index: 10;
+  }
+  #minimap {
+    position: fixed; bottom: 15px; left: 15px; border: 2px solid #fff;
+    background: rgba(0,0,0,0.75); z-index: 10;
+  }
+  #banner {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    font-size: 64px; font-weight: 900; color: #ef4444; text-shadow: 4px 4px 0 #000;
+    display: none; pointer-events: none; text-align: center; z-index: 20;
+  }
+  #banner span { display: block; font-size: 20px; color: #fff; margin-top: 10px; }
+</style>
+</head>
+<body>
+
+<div id="radio-hud" onclick="cycleRadio()" title="Click or press Q to change station">
+  <div id="radio-label">[Q] NORTH PLATTE RADIO</div>
+  <div id="radio-station">RADIO OFF</div>
+  <div id="radio-genre">Press Q or enter a car to tune in</div>
+</div>
+
+<div id="radio-popup">
+  <h2 id="popup-title">106.3 I-80 Synthwave</h2>
+  <p id="popup-sub">Midnight Highway Beats</p>
+</div>
+
+<div id="ui-overlay">
+  <div id="money">$250</div>
+  <div id="stars">☆☆☆☆☆</div>
+  <div id="hp-bar-wrap"><div id="hp-bar"></div></div>
+  <div id="district">Downtown North Platte</div>
+  <div id="mission">Job: Drive to Golden Spike Tower (+$500)</div>
+</div>
+
+<canvas id="minimap" width="190" height="150"></canvas>
+
+<div id="controls">
+  <b>3D CONTROLS (NORTH PLATTE, NE)</b><br>
+  <b>W / S (or Up/Down):</b> Walk / Accelerate &amp; Reverse<br>
+  <b>A / D (or Left/Right):</b> Turn<br>
+  <b>E or F:</b> Steal / Exit Nearest Vehicle<br>
+  <b>Q:</b> Change Radio Station<br>
+  <b>Space:</b> Shoot (on foot) / Handbrake (driving)<br>
+  <b>R:</b> Respawn
+</div>
+
+<div id="banner">WASTED<span>Press R to Respawn at Great Plains Health</span></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ================= WEB AUDIO PROCEDURAL RADIO =================
+const stations = [
+  { id: 'off',     name: 'RADIO OFF',                  genre: 'Ambient Prairie',        bpm: 100 },
+  { id: 'country', name: '94.5 Platte River Country',  genre: 'Nebraska Country Twang', bpm: 112 },
+  { id: 'rock',    name: '101.9 Railyard Classic Rock',genre: 'Union Pacific Heavy Riff',bpm: 128 },
+  { id: 'synth',   name: '106.3 I-80 Midnight Drive',  genre: '80s Synthwave',          bpm: 118 },
+  { id: 'lofi',    name: '88.1 Cody Park Chill',       genre: 'Lo-Fi Jazz Beats',       bpm: 90  }
+];
+
+let currentStationIdx = 0;
+let audioCtx = null;
+let masterGain = null;
+let noiseBuffer = null;
+let stepIdx = 0;
+let nextNoteTime = 0;
+let radioTimer = null;
+let popupTimeout = null;
+
+function mtof(midi) {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function initAudio() {
+  if (!audioCtx) {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AudioContext();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.35;
+    masterGain.connect(audioCtx.destination);
+
+    // White noise buffer for snares & hi-hats
+    const bufSize = audioCtx.sampleRate * 0.5;
+    noiseBuffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+function playKick(t, punch = 130, vol = 0.9) {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(punch, t);
+  osc.frequency.exponentialRampToValueAtTime(38, t + 0.14);
+  gain.gain.setValueAtTime(vol, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+  osc.connect(gain);
+  gain.connect(masterGain);
+  osc.start(t);
+  osc.stop(t + 0.24);
+}
+
+function playSnare(t, dur = 0.16, vol = 0.45, hpFreq = 900) {
+  // Noise burst
+  const src = audioCtx.createBufferSource();
+  src.buffer = noiseBuffer;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'highpass';
+  filter.frequency.value = hpFreq;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(vol, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(masterGain);
+  src.start(t);
+  src.stop(t + dur + 0.02);
+
+  // Snare body
+  const osc = audioCtx.createOscillator();
+  const oGain = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(190, t);
+  osc.frequency.exponentialRampToValueAtTime(90, t + 0.08);
+  oGain.gain.setValueAtTime(vol * 0.6, t);
+  oGain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+  osc.connect(oGain);
+  oGain.connect(masterGain);
+  osc.start(t);
+  osc.stop(t + 0.12);
+}
+
+function playHat(t, vol = 0.18, dur = 0.05) {
+  const src = audioCtx.createBufferSource();
+  src.buffer = noiseBuffer;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'highpass';
+  filter.frequency.value = 6500;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(vol, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(masterGain);
+  src.start(t);
+  src.stop(t + dur + 0.01);
+}
+
+function playSynth(t, freq, dur, type = 'sawtooth', vol = 0.25, cutoff = 2200, slideTo = null) {
+  const osc = audioCtx.createOscillator();
+  const filter = audioCtx.createBiquadFilter();
+  const gain = audioCtx.createGain();
+
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + 0.07);
+
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(cutoff, t);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(250, cutoff * 0.35), t + dur);
+
+  gain.gain.setValueAtTime(0.001, t);
+  gain.gain.linearRampToValueAtTime(vol, t + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+  osc.connect(filter);
+  filter.connect(gain);
+  gain.connect(masterGain);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+
+function scheduleStep(station, step, t) {
+  const bar = Math.floor(step / 16) % 4;
+  const s = step % 16;
+
+  // Pulse radio HUD on beat
+  if (s % 4 === 0) {
+    const hud = document.getElementById('radio-hud');
+    hud.style.transform = 'scale(1.03)';
+    setTimeout(() => hud.style.transform = 'scale(1)', 80);
+  }
+
+  if (station.id === 'country') {
+    // Progression: G - C - D - G
+    const roots = [43, 48, 50, 43];
+    const r = roots[bar];
+    // Boom-chuck bass
+    if (s === 0 || s === 8) playSynth(t, mtof(r), 0.25, 'triangle', 0.48, 800);
+    if (s === 4 || s === 12) playSynth(t, mtof(r + 7), 0.2, 'triangle', 0.42, 800);
+    // Country drums
+    if (s === 0 || s === 8) playKick(t, 110, 0.75);
+    if (s === 4 || s === 12) playSnare(t, 0.1, 0.3, 1800);
+    if (s % 2 === 0) playHat(t, 0.12, 0.04);
+    // Twangy guitar chords & licks
+    if (s === 4 || s === 12) {
+      playSynth(t, mtof(r + 12), 0.14, 'sawtooth', 0.15, 2400);
+      playSynth(t, mtof(r + 16), 0.14, 'sawtooth', 0.14, 2400);
+      playSynth(t, mtof(r + 19), 0.14, 'sawtooth', 0.14, 2400);
+    }
+    const licks = [
+      [0, 12, 14, 16, 19, -1, 16, 14, 12, -1, 14, -1, 12, -1, 7, -1],
+      [0, 12, -1, 14, 16, -1, 19, 21, 19, -1, 16, -1, 14, 12, 14, -1]
+    ];
+    const note = licks[bar % 2][s];
+    if (note >= 0) {
+      const freq = mtof(r + note);
+      playSynth(t, freq * 0.94, 0.18, 'triangle', 0.28, 3200, freq);
+    }
+  }
+
+  else if (station.id === 'rock') {
+    // Progression: E5 - G5 - A5 - E5
+    const roots = [40, 43, 45, 40];
+    const r = roots[bar];
+    // Driving rock drums
+    if (s === 0 || s === 6 || s === 8 || (bar === 3 && s === 14)) playKick(t, 150, 0.95);
+    if (s === 4 || s === 12) playSnare(t, 0.2, 0.55, 750);
+    if (s % 2 === 0) playHat(t, s % 4 === 0 ? 0.22 : 0.14, s === 14 ? 0.14 : 0.05);
+
+    // Chugging power chords + bass
+    const chugPattern = [1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0];
+    if (chugPattern[s]) {
+      playSynth(t, mtof(r - 12), 0.16, 'sawtooth', 0.32, 700); // heavy bass
+      playSynth(t, mtof(r + 12), 0.15, 'sawtooth', 0.24, 2800); // guitar root
+      playSynth(t, mtof(r + 19), 0.15, 'sawtooth', 0.22, 2800); // guitar 5th
+    }
+    // Rock lead riff on bars 1 & 3
+    const leadOffsets = [24, -1, 22, -1, 19, 17, 15, -1, 12, -1, 15, 17, 19, -1, 15, -1];
+    if ((bar === 1 || bar === 3) && leadOffsets[s] >= 0) {
+      playSynth(t, mtof(40 + leadOffsets[s]), 0.2, 'square', 0.16, 2600);
+    }
+  }
+
+  else if (station.id === 'synth') {
+    // 80s Synthwave: Am - F - C - G
+    const chords = [
+      [45, 57, 60, 64], // Am
+      [41, 53, 57, 60], // F
+      [48, 60, 64, 67], // C
+      [43, 55, 59, 62]  // G
+    ];
+    const ch = chords[bar];
+    // Four-on-the-floor kick & gated 80s snare
+    if (s % 4 === 0) playKick(t, 145, 0.9);
+    if (s === 4 || s === 12) playSnare(t, 0.26, 0.5, 650);
+    if (s % 2 === 1) playHat(t, 0.18, 0.06);
+
+    // Rolling 16th synth bass
+    const bassNote = s % 4 === 2 ? ch[0] + 12 : ch[0];
+    playSynth(t, mtof(bassNote), 0.12, 'sawtooth', 0.34, 1100);
+
+    // 80s Arp
+    const arpNote = ch[1 + (s % 3)] + (s >= 8 ? 12 : 0);
+    playSynth(t, mtof(arpNote), 0.14, 'square', 0.14, 2900);
+
+    // Pad on beat 1
+    if (s === 0) {
+      for (let i = 1; i <= 3; i++) playSynth(t, mtof(ch[i]), 1.6, 'sawtooth', 0.08, 1200);
+    }
+  }
+
+  else if (station.id === 'lofi') {
+    // Jazzy Lo-Fi: Dm9 - G13 - Cmaj9 - A7
+    const chords = [
+      [50, 62, 65, 69, 72],
+      [43, 59, 62, 65, 69],
+      [48, 60, 64, 67, 71],
+      [45, 57, 61, 64, 67]
+    ];
+    const ch = chords[bar];
+    // Boom-bap chill drums
+    if (s === 0 || s === 7 || s === 10) playKick(t, 95, 0.8);
+    if (s === 4 || s === 12) playSnare(t, 0.12, 0.28, 1300);
+    if (s % 2 === 0) playHat(t, 0.09, 0.035);
+
+    // Warm electric piano chords
+    if (s === 0 || s === 10) {
+      const dur = s === 0 ? 0.9 : 0.55;
+      playSynth(t, mtof(ch[0]), dur, 'sine', 0.35, 900);
+      for (let i = 1; i < ch.length; i++) {
+        playSynth(t + i * 0.015, mtof(ch[i]), dur, 'triangle', 0.11, 1100);
+      }
+    }
+    // Gentle bell melody
+    const mel = [0, -1, 3, -1, 4, -1, 2, -1, 1, -1, -1, 2, 3, -1, 1, -1];
+    if (mel[s] >= 0) {
+      playSynth(t, mtof(ch[mel[s] % 4 + 1] + 12), 0.3, 'sine', 0.14, 1500);
+    }
+  }
+}
+
+function radioScheduler() {
+  const st = stations[currentStationIdx];
+  if (!audioCtx || st.id === 'off') return;
+  const secPer16th = 60 / st.bpm / 4;
+  while (nextNoteTime < audioCtx.currentTime + 0.12) {
+    scheduleStep(st, stepIdx, nextNoteTime);
+    nextNoteTime += secPer16th;
+    stepIdx++;
+  }
+}
+
+function setRadioStation(idx) {
+  initAudio();
+  currentStationIdx = idx;
+  const st = stations[currentStationIdx];
+
+  document.getElementById('radio-station').textContent = st.name;
+  document.getElementById('radio-genre').textContent = st.genre;
+
+  // Popup Banner
+  const pop = document.getElementById('radio-popup');
+  document.getElementById('popup-title').textContent = st.name;
+  document.getElementById('popup-sub').textContent = st.genre;
+  pop.classList.add('show');
+  clearTimeout(popupTimeout);
+  popupTimeout = setTimeout(() => pop.classList.remove('show'), 2200);
+
+  clearInterval(radioTimer);
+  if (st.id !== 'off') {
+    stepIdx = 0;
+    nextNoteTime = audioCtx.currentTime + 0.05;
+    radioTimer = setInterval(radioScheduler, 30);
+  }
+}
+
+function cycleRadio() {
+  setRadioStation((currentStationIdx + 1) % stations.length);
+}
+
+// ================= SETUP THREE.JS =================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x7dd3fc);
+scene.fog = new THREE.FogExp2(0x93c5fd, 0.00085);
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.5, 2200);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x4d7c0f, 0.75);
+scene.add(hemiLight);
+
+const sun = new THREE.DirectionalLight(0xfffbeb, 0.9);
+sun.position.set(400, 650, 350);
+sun.castShadow = true;
+sun.shadow.mapSize.width = 2048;
+sun.shadow.mapSize.height = 2048;
+sun.shadow.camera.near = 50;
+sun.shadow.camera.far = 2000;
+const d = 1100;
+sun.shadow.camera.left = -d; sun.shadow.camera.right = d;
+sun.shadow.camera.top = d; sun.shadow.camera.bottom = -d;
+scene.add(sun);
+
+const HALF_W = 1400;
+const HALF_D = 1100;
+
+function addFlatPlane(x, z, w, depth, color, y = 0.05) {
+  const geo = new THREE.PlaneGeometry(w, depth);
+  const mat = new THREE.MeshLambertMaterial({ color });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(x, y, z);
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+addFlatPlane(0, 0, HALF_W * 2 + 600, HALF_D * 2 + 600, 0x4d7c0f, 0);
+addFlatPlane(0, -880, 600, 220, 0x65a30d, 0.06);
+addFlatPlane(0, -980, HALF_W * 2, 110, 0x0284c7, 0.08);
+addFlatPlane(0, 620, HALF_W * 2, 95, 0x0284c7, 0.08);
+addFlatPlane(0, -320, 2400, 220, 0x44403c, 0.07);
+
+for (let tz = -390; tz <= -250; tz += 35) {
+  addFlatPlane(0, tz, 2600, 3, 0x9ca3af, 0.12);
+}
+
+const roads = [
+  { x: 0,    z: 0,    w: 75,   d: 2050, name: 'Jeffers St (Hwy 83)' },
+  { x: 180,  z: 160,  w: 50,   d: 720,  name: 'Dewey St' },
+  { x: -550, z: 0,    w: 65,   d: 1800, name: 'Buffalo Bill Ave' },
+  { x: 0,    z: -150, w: 2600, d: 70,   name: 'Rodeo Rd / Hwy 30' },
+  { x: 0,    z: 60,   w: 1100, d: 50,   name: 'Downtown 4th St' },
+  { x: 0,    z: 290,  w: 1500, d: 60,   name: 'Philip Ave' },
+  { x: 0,    z: 810,  w: 2800, d: 110,  name: 'Interstate 80', highway: true }
+];
+
+for (const r of roads) {
+  addFlatPlane(r.x, r.z, r.w, r.d, r.highway ? 0x1e293b : 0x292524, 0.14);
+  if (r.w > r.d) addFlatPlane(r.x, r.z, r.w, 2.2, 0xfacc15, 0.16);
+  else addFlatPlane(r.x, r.z, 2.2, r.d, 0xfacc15, 0.16);
+}
+
+function addBridge(x, z, w, d) {
+  const geo = new THREE.BoxGeometry(w, 4, d);
+  const mat = new THREE.MeshLambertMaterial({ color: 0x57534e });
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, 0.2, z);
+  m.receiveShadow = true;
+  scene.add(m);
+}
+addBridge(0, -980, 85, 130);
+addBridge(0, 620, 85, 115);
+addBridge(-550, 620, 75, 115);
+
+// ================= 3D BUILDINGS & LANDMARKS =================
+const buildings = [
+  { x: -110, z: -30,  w: 110, d: 90,  h: 55, color: 0x78716c, label: 'Courthouse' },
+  { x: 90,   z: -30,  w: 95,  d: 85,  h: 40, color: 0x9a3412, label: 'Downtown Shops' },
+  { x: -110, z: 165,  w: 110, d: 90,  h: 48, color: 0x57534e, label: 'Dewey St Plaza' },
+  { x: 90,   z: 165,  w: 95,  d: 85,  h: 35, color: 0x7c2d12, label: 'Palace Theatre' },
+  { x: -300, z: -30,  w: 120, d: 95,  h: 45, color: 0x475569, label: 'Railroad Depot' },
+  { x: -300, z: 165,  w: 120, d: 95,  h: 30, color: 0x64748b, label: 'Garage' },
+  { x: 380,  z: 180,  w: 150, d: 110, h: 65, color: 0xe2e8f0, label: 'Great Plains Health' },
+  { x: -360, z: 430,  w: 170, d: 110, h: 32, color: 0x334155, label: 'The Mall' },
+  { x: 260,  z: 430,  w: 130, d: 95,  h: 28, color: 0x854d0e, label: 'Truck Stop' },
+  { x: 90,   z: -830, w: 80,  d: 55,  h: 24, color: 0xb45309, label: 'Cody Park Pavilion' },
+  { x: -650, z: -260, w: 200, d: 75,  h: 38, color: 0xb91c1c, label: 'UP Diesel Shop' }
+];
+
+for (const b of buildings) {
+  const geo = new THREE.BoxGeometry(b.w, b.h, b.d);
+  const mat = new THREE.MeshLambertMaterial({ color: b.color });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(b.x, b.h / 2, b.z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+
+  const roof = new THREE.Mesh(
+    new THREE.BoxGeometry(b.w + 4, 3, b.d + 4),
+    new THREE.MeshLambertMaterial({ color: 0x1e293b })
+  );
+  roof.position.set(b.x, b.h + 1.5, b.z);
+  scene.add(roof);
+}
+
+// Golden Spike Tower
+const spikePos = { x: -240, z: -510, w: 45, d: 45 };
+buildings.push({ x: spikePos.x, z: spikePos.z, w: spikePos.w, d: spikePos.d, h: 165, label: 'Golden Spike Tower' });
+
+const towerShaft = new THREE.Mesh(
+  new THREE.CylinderGeometry(14, 22, 130, 12),
+  new THREE.MeshLambertMaterial({ color: 0xd97706 })
+);
+towerShaft.position.set(spikePos.x, 65, spikePos.z);
+towerShaft.castShadow = true;
+scene.add(towerShaft);
+
+const towerDeck = new THREE.Mesh(
+  new THREE.CylinderGeometry(34, 24, 24, 16),
+  new THREE.MeshPhongMaterial({ color: 0x38bdf8, shininess: 90 })
+);
+towerDeck.position.set(spikePos.x, 138, spikePos.z);
+towerDeck.castShadow = true;
+scene.add(towerDeck);
+
+const towerSpire = new THREE.Mesh(
+  new THREE.ConeGeometry(12, 45, 12),
+  new THREE.MeshLambertMaterial({ color: 0xfacc15 })
+);
+towerSpire.position.set(spikePos.x, 172, spikePos.z);
+scene.add(towerSpire);
+
+for (let i = 0; i < 22; i++) {
+  const tx = -260 + Math.random() * 520;
+  const tz = -910 + Math.random() * 140;
+  if (Math.abs(tx) < 55) continue;
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2, 3, 12, 6), new THREE.MeshLambertMaterial({ color: 0x78350f }));
+  trunk.position.set(tx, 6, tz);
+  scene.add(trunk);
+  const leaves = new THREE.Mesh(new THREE.ConeGeometry(12, 26, 7), new THREE.MeshLambertMaterial({ color: 0x15803d }));
+  leaves.position.set(tx, 22, tz);
+  leaves.castShadow = true;
+  scene.add(leaves);
+}
+
+// ================= UNION PACIFIC 3D TRAIN =================
+const train = { x: -1300, z: -320, w: 680, d: 24, speed: 4.2 };
+const trainGroup = new THREE.Group();
+const loco = new THREE.Mesh(new THREE.BoxGeometry(85, 24, 22), new THREE.MeshLambertMaterial({ color: 0xfacc15 }));
+loco.position.set(train.w / 2 - 45, 13, 0);
+loco.castShadow = true;
+trainGroup.add(loco);
+const locoCab = new THREE.Mesh(new THREE.BoxGeometry(28, 10, 20), new THREE.MeshLambertMaterial({ color: 0xb91c1c }));
+locoCab.position.set(train.w / 2 - 22, 26, 0);
+trainGroup.add(locoCab);
+for (let cx = -train.w / 2 + 40; cx < train.w / 2 - 100; cx += 80) {
+  const car = new THREE.Mesh(
+    new THREE.BoxGeometry(70, 20, 20),
+    new THREE.MeshLambertMaterial({ color: Math.random() < 0.5 ? 0x78350f : 0x475569 })
+  );
+  car.position.set(cx, 11, 0);
+  car.castShadow = true;
+  trainGroup.add(car);
+}
+trainGroup.position.set(train.x, 0, train.z);
+scene.add(trainGroup);
+
+// ================= MISSION BEACON =================
+const missionSpots = [
+  { x: -240, z: -450, reward: 500, name: 'Golden Spike Tower' },
+  { x: 0,    z: -830, reward: 650, name: 'Cody Park' },
+  { x: -650, z: -200, reward: 800, name: 'Bailey Yard Depot' },
+  { x: 260,  z: 520,  reward: 700, name: 'I-80 Truck Stop' },
+  { x: -360, z: 520,  reward: 450, name: 'West Mall' },
+  { x: 380,  z: 270,  reward: 550, name: 'Great Plains Health' }
+];
+let target = { ...missionSpots[0] };
+
+const beaconGroup = new THREE.Group();
+const beaconBeam = new THREE.Mesh(
+  new THREE.CylinderGeometry(16, 16, 260, 16, 1, true),
+  new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
+);
+beaconBeam.position.y = 130;
+beaconGroup.add(beaconBeam);
+const beaconRing = new THREE.Mesh(
+  new THREE.TorusGeometry(20, 2.5, 8, 24),
+  new THREE.MeshBasicMaterial({ color: 0xfef08a })
+);
+beaconRing.rotation.x = Math.PI / 2;
+beaconRing.position.y = 3;
+beaconGroup.add(beaconRing);
+beaconGroup.position.set(target.x, 0, target.z);
+scene.add(beaconGroup);
+
+// ================= PLAYER & VEHICLES =================
+const player = {
+  x: 0, z: 50, angle: 0, speed: 3.4,
+  hp: 100, money: 250, wanted: 0, wantedTimer: 0,
+  inCar: null, dead: false, shootCd: 0
+};
+
+const playerMesh = new THREE.Group();
+const pBody = new THREE.Mesh(new THREE.BoxGeometry(7, 10, 5), new THREE.MeshLambertMaterial({ color: 0xf97316 }));
+pBody.position.y = 9;
+pBody.castShadow = true;
+playerMesh.add(pBody);
+const pHead = new THREE.Mesh(new THREE.SphereGeometry(3.2, 10, 10), new THREE.MeshLambertMaterial({ color: 0xfdba74 }));
+pHead.position.y = 16.5;
+playerMesh.add(pHead);
+const pGun = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 7), new THREE.MeshLambertMaterial({ color: 0x111827 }));
+pGun.position.set(3.5, 10, 4);
+playerMesh.add(pGun);
+scene.add(playerMesh);
+
+const cars = [];
+const peds = [];
+const bullets = [];
+
+function createCarMesh(color, isPolice, isTruck) {
+  const g = new THREE.Group();
+  const len = isTruck ? 42 : 34;
+  const wid = isTruck ? 18 : 16;
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(wid, 8, len),
+    new THREE.MeshLambertMaterial({ color })
+  );
+  body.position.y = 6;
+  body.castShadow = true;
+  g.add(body);
+
+  const cabin = new THREE.Mesh(
+    new THREE.BoxGeometry(wid - 2, 6, isTruck ? 16 : 18),
+    new THREE.MeshPhongMaterial({ color: isPolice ? 0xffffff : 0x38bdf8, shininess: 80 })
+  );
+  cabin.position.set(0, 12.5, isTruck ? 6 : -2);
+  cabin.castShadow = true;
+  g.add(cabin);
+
+  const wGeo = new THREE.CylinderGeometry(3.5, 3.5, 2.5, 10);
+  wGeo.rotateZ(Math.PI / 2);
+  const wMat = new THREE.MeshLambertMaterial({ color: 0x111827 });
+  for (const wx of [-wid/2, wid/2]) {
+    for (const wz of [-len/3, len/3]) {
+      const w = new THREE.Mesh(wGeo, wMat);
+      w.position.set(wx, 3.5, wz);
+      g.add(w);
+    }
+  }
+
+  let lightBar = null;
+  if (isPolice) {
+    lightBar = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 2.5, 3),
+      new THREE.MeshBasicMaterial({ color: 0xef4444 })
+    );
+    lightBar.position.set(0, 16.5, -2);
+    g.add(lightBar);
+  }
+  scene.add(g);
+  return { group: g, lightBar };
+}
+
+function spawnCar(x, z, type = 'sedan', angle = 0) {
+  const colors = [0xdc2626, 0x2563eb, 0x16a34a, 0xd97706, 0x9333ea, 0xe5e7eb, 0x475569];
+  const isPolice = type === 'police';
+  const isTruck = type === 'truck';
+  const color = isPolice ? 0x1e293b : colors[Math.floor(Math.random() * colors.length)];
+  const visual = createCarMesh(color, isPolice, isTruck);
+  cars.push({
+    x, z, angle, speed: 0,
+    maxSpeed: isPolice ? 8.8 : (isTruck ? 6.2 : 7.8),
+    isPolice, isTruck, ai: true,
+    mesh: visual.group, lightBar: visual.lightBar
+  });
+}
+
+function spawnPed(x, z) {
+  const g = new THREE.Group();
+  const c = [0xfca5a5, 0x93c5fd, 0x86efac, 0xfde047][Math.floor(Math.random() * 4)];
+  const body = new THREE.Mesh(new THREE.BoxGeometry(6, 10, 4), new THREE.MeshLambertMaterial({ color: c }));
+  body.position.y = 7;
+  body.castShadow = true;
+  g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(2.8, 8, 8), new THREE.MeshLambertMaterial({ color: 0xfdba74 }));
+  head.position.y = 14;
+  g.add(head);
+  scene.add(g);
+  peds.push({ x, z, angle: Math.random() * Math.PI * 2, mesh: g });
+}
+
+function initWorld() {
+  for (let i = 0; i < 18; i++) {
+    const r = roads[Math.floor(Math.random() * roads.length)];
+    const horiz = r.w > r.d;
+    const x = r.x + (Math.random() - 0.5) * r.w * 0.8;
+    const z = r.z + (Math.random() - 0.5) * r.d * 0.8;
+    const ang = horiz ? (Math.random() < 0.5 ? Math.PI/2 : -Math.PI/2) : (Math.random() < 0.5 ? 0 : Math.PI);
+    spawnCar(x, z, Math.random() < 0.3 ? 'truck' : 'sedan', ang);
+  }
+  spawnCar(-45, 60, 'sedan', 0);
+  spawnCar(45, 90, 'truck', Math.PI);
+
+  for (let i = 0; i < 32; i++) {
+    spawnPed((Math.random() - 0.5) * 1600, (Math.random() - 0.5) * 1400);
+  }
+}
+initWorld();
+
+// ================= INPUT =================
+const keys = {};
+window.addEventListener('keydown', e => {
+  initAudio();
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  const k = e.key.toLowerCase();
+  if ((k === 'e' || k === 'f') && !keys[k]) toggleVehicle();
+  if (k === 'q' && !keys[k]) cycleRadio();
+  if (k === 'r' && player.dead) respawn();
+  keys[k] = true;
+});
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+function toggleVehicle() {
+  if (player.dead) return;
+  if (player.inCar) {
+    player.x = player.inCar.x + Math.cos(player.inCar.angle) * 26;
+    player.z = player.inCar.z - Math.sin(player.inCar.angle) * 26;
+    player.inCar.ai = false;
+    player.inCar = null;
+    playerMesh.visible = true;
+  } else {
+    let best = null, bestD = 50;
+    for (const c of cars) {
+      const dist = Math.hypot(c.x - player.x, c.z - player.z);
+      if (dist < bestD) { bestD = dist; best = c; }
+    }
+    if (best) {
+      player.inCar = best;
+      best.ai = false;
+      playerMesh.visible = false;
+      if (best.isPolice) addWanted(1);
+      // Auto-tune radio when hopping into a vehicle if currently off
+      if (currentStationIdx === 0) {
+        setRadioStation(1 + Math.floor(Math.random() * (stations.length - 1)));
+      }
+    }
+  }
+}
+
+function addWanted(n) {
+  player.wanted = Math.min(5, player.wanted + n);
+  player.wantedTimer = 600;
+}
+
+function spawnPolice() {
+  if (cars.filter(c => c.isPolice).length >= player.wanted * 2) return;
+  const ang = Math.random() * Math.PI * 2;
+  const px = Math.max(-HALF_W + 60, Math.min(HALF_W - 60, player.x + Math.cos(ang) * 550));
+  const pz = Math.max(-HALF_D + 60, Math.min(HALF_D - 60, player.z + Math.sin(ang) * 550));
+  spawnCar(px, pz, 'police', 0);
+}
+
+function respawn() {
+  player.dead = false;
+  player.hp = 100;
+  player.wanted = 0;
+  player.inCar = null;
+  playerMesh.visible = true;
+  player.x = 380; player.z = 270;
+  document.getElementById('banner').style.display = 'none';
+}
+
+function hitBuilding(x, z, r) {
+  for (const b of buildings) {
+    if (Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r) return true;
+  }
+  return false;
+}
+
+function hitTrain(x, z, r) {
+  return Math.abs(x - train.x) < train.w / 2 + r && Math.abs(z - train.z) < train.d / 2 + r;
+}
+
+function damagePlayer(amt) {
+  player.hp -= amt;
+  if (player.hp <= 0) {
+    player.hp = 0;
+    player.dead = true;
+    document.getElementById('banner').style.display = 'block';
+  }
+}
+
+function fireBullet(x, z, angle, fromPlayer) {
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(2, 6, 6),
+    new THREE.MeshBasicMaterial({ color: fromPlayer ? 0xfef08a : 0xef4444 })
+  );
+  mesh.position.set(x, 10, z);
+  scene.add(mesh);
+  bullets.push({
+    x, z,
+    vx: Math.sin(angle) * 14,
+    vz: Math.cos(angle) * 14,
+    life: 45, fromPlayer, mesh
+  });
+}
+
+function getDistrict(x, z) {
+  if (z < -760) return 'Cody Park / North Platte River';
+  if (z >= -450 && z <= -200) return 'UP Bailey Yard';
+  if (z > 550 && z < 690) return 'South Platte River';
+  if (z >= 690) return 'Interstate 80 Corridor';
+  if (Math.abs(x) < 350 && z > -180 && z < 320) return 'Downtown North Platte';
+  return 'North Platte City';
+}
+
+// ================= GAME LOOP =================
+const camPos = new THREE.Vector3(0, 80, 150);
+const camLook = new THREE.Vector3(0, 10, 0);
+const miniCanvas = document.getElementById('minimap');
+const mctx = miniCanvas.getContext('2d');
+
+function update() {
+  if (player.dead) return;
+
+  train.x += train.speed;
+  if (train.x > HALF_W + 400) train.x = -HALF_W - 400;
+  trainGroup.position.set(train.x, 0, train.z);
+
+  beaconRing.rotation.z += 0.04;
+
+  if (player.wanted > 0) {
+    player.wantedTimer--;
+    if (player.wantedTimer <= 0) { player.wanted--; player.wantedTimer = 400; }
+    if (Math.random() < 0.025) spawnPolice();
+  }
+
+  if (player.inCar) {
+    const c = player.inCar;
+    if (keys['w'] || keys['arrowup']) c.speed = Math.min(c.maxSpeed, c.speed + 0.24);
+    else if (keys['s'] || keys['arrowdown']) c.speed = Math.max(-c.maxSpeed * 0.4, c.speed - 0.24);
+    else c.speed *= 0.96;
+
+    if (keys[' ']) c.speed *= 0.88;
+
+    if (Math.abs(c.speed) > 0.25) {
+      const turn = 0.048 * (c.speed > 0 ? 1 : -1);
+      if (keys['a'] || keys['arrowleft']) c.angle += turn;
+      if (keys['d'] || keys['arrowright']) c.angle -= turn;
+    }
+    player.x = c.x;
+    player.z = c.z;
+    player.angle = c.angle;
+  } else {
+    if (keys['a'] || keys['arrowleft']) player.angle += 0.065;
+    if (keys['d'] || keys['arrowright']) player.angle -= 0.065;
+
+    let move = 0;
+    if (keys['w'] || keys['arrowup']) move = 1;
+    if (keys['s'] || keys['arrowdown']) move = -0.7;
+
+    if (move !== 0) {
+      const nx = player.x + Math.sin(player.angle) * player.speed * move;
+      const nz = player.z + Math.cos(player.angle) * player.speed * move;
+      if (!hitBuilding(nx, nz, 8)) {
+        player.x = Math.max(-HALF_W + 20, Math.min(HALF_W - 20, nx));
+        player.z = Math.max(-HALF_D + 20, Math.min(HALF_D - 20, nz));
+      }
+    }
+
+    if (player.shootCd > 0) player.shootCd--;
+    if (keys[' '] && player.shootCd <= 0) {
+      player.shootCd = 14;
+      fireBullet(player.x + Math.sin(player.angle) * 10, player.z + Math.cos(player.angle) * 10, player.angle, true);
+    }
+
+    playerMesh.position.set(player.x, 0, player.z);
+    playerMesh.rotation.y = player.angle;
+  }
+
+  for (const c of cars) {
+    if (c !== player.inCar) {
+      if (c.isPolice && player.wanted > 0) {
+        const targetAng = Math.atan2(player.x - c.x, player.z - c.z);
+        let diff = targetAng - c.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        c.angle += Math.sign(diff) * Math.min(Math.abs(diff), 0.045);
+        c.speed = Math.min(c.maxSpeed * 0.85, c.speed + 0.15);
+
+        if (Math.hypot(player.x - c.x, player.z - c.z) < 250 && Math.random() < 0.025) {
+          fireBullet(c.x, c.z, targetAng, false);
+        }
+      } else if (c.ai) {
+        c.speed = 3.0;
+      } else {
+        c.speed *= 0.94;
+      }
+    }
+
+    const nx = c.x + Math.sin(c.angle) * c.speed;
+    const nz = c.z + Math.cos(c.angle) * c.speed;
+
+    if (hitBuilding(nx, nz, 14)) {
+      c.speed *= -0.4;
+      if (c.ai) c.angle += Math.PI / 2;
+    } else {
+      c.x = nx; c.z = nz;
+    }
+
+    if (c !== player.inCar && !c.isPolice) {
+      if (c.x < -HALF_W) c.x = HALF_W;
+      if (c.x > HALF_W) c.x = -HALF_W;
+      if (c.z < -HALF_D) c.z = HALF_D;
+      if (c.z > HALF_D) c.z = -HALF_D;
+    } else {
+      c.x = Math.max(-HALF_W + 20, Math.min(HALF_W - 20, c.x));
+      c.z = Math.max(-HALF_D + 20, Math.min(HALF_D - 20, c.z));
+    }
+
+    if (hitTrain(c.x, c.z, 16)) {
+      c.speed = -7;
+      if (c === player.inCar) damagePlayer(35);
+    }
+
+    if (Math.abs(c.speed) > 2.4) {
+      for (let i = peds.length - 1; i >= 0; i--) {
+        if (Math.hypot(peds[i].x - c.x, peds[i].z - c.z) < 18) {
+          scene.remove(peds[i].mesh);
+          peds.splice(i, 1);
+          player.money += 45;
+          if (c === player.inCar) addWanted(1);
+        }
+      }
+    }
+
+    c.mesh.position.set(c.x, 0, c.z);
+    c.mesh.rotation.y = c.angle;
+
+    if (c.lightBar) {
+      c.lightBar.material.color.setHex(
+        (player.wanted > 0 && Math.floor(Date.now() / 120) % 2 === 0) ? 0x3b82f6 : 0xef4444
+      );
+    }
+  }
+
+  if (!player.inCar && hitTrain(player.x, player.z, 10)) damagePlayer(100);
+
+  for (const p of peds) {
+    p.x += Math.sin(p.angle) * 0.7;
+    p.z += Math.cos(p.angle) * 0.7;
+    if (Math.random() < 0.02) p.angle += (Math.random() - 0.5) * 2;
+    if (Math.abs(p.x) > HALF_W - 60 || Math.abs(p.z) > HALF_D - 60) p.angle += Math.PI;
+    p.mesh.position.set(p.x, 0, p.z);
+    p.mesh.rotation.y = p.angle;
+  }
+
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.x += b.vx; b.z += b.vz; b.life--;
+    b.mesh.position.set(b.x, 10, b.z);
+
+    if (b.life <= 0 || hitBuilding(b.x, b.z, 2)) {
+      scene.remove(b.mesh);
+      bullets.splice(i, 1);
+      continue;
+    }
+
+    if (b.fromPlayer) {
+      for (let j = peds.length - 1; j >= 0; j--) {
+        if (Math.hypot(peds[j].x - b.x, peds[j].z - b.z) < 12) {
+          scene.remove(peds[j].mesh);
+          peds.splice(j, 1);
+          scene.remove(b.mesh);
+          bullets.splice(i, 1);
+          player.money += 50;
+          addWanted(1);
+          break;
+        }
+      }
+    } else if (Math.hypot(player.x - b.x, player.z - b.z) < 14) {
+      scene.remove(b.mesh);
+      bullets.splice(i, 1);
+      damagePlayer(12);
+    }
+  }
+
+  if (Math.hypot(player.x - target.x, player.z - target.z) < 35) {
+    player.money += target.reward;
+    const next = missionSpots[Math.floor(Math.random() * missionSpots.length)];
+    target = { ...next };
+    beaconGroup.position.set(target.x, 0, target.z);
+  }
+
+  const distBack = player.inCar ? 95 : 65;
+  const height = player.inCar ? 45 : 34;
+  const desiredCam = new THREE.Vector3(
+    player.x - Math.sin(player.angle) * distBack,
+    height,
+    player.z - Math.cos(player.angle) * distBack
+  );
+  camPos.lerp(desiredCam, 0.12);
+  camera.position.copy(camPos);
+
+  const desiredLook = new THREE.Vector3(
+    player.x + Math.sin(player.angle) * 30,
+    12,
+    player.z + Math.cos(player.angle) * 30
+  );
+  camLook.lerp(desiredLook, 0.18);
+  camera.lookAt(camLook);
+
+  document.getElementById('money').textContent = '$' + player.money.toLocaleString();
+  document.getElementById('stars').textContent = '★'.repeat(player.wanted) + '☆'.repeat(5 - player.wanted);
+  document.getElementById('hp-bar').style.width = Math.max(0, player.hp) + '%';
+  document.getElementById('district').textContent = getDistrict(player.x, player.z);
+  document.getElementById('mission').textContent = `Job: Head to ${target.name} (+$${target.reward})`;
+
+  drawMinimap();
+}
+
+function drawMinimap() {
+  const mw = miniCanvas.width, mh = miniCanvas.height;
+  mctx.clearRect(0, 0, mw, mh);
+  const toX = x => ((x + HALF_W) / (HALF_W * 2)) * mw;
+  const toY = z => ((z + HALF_D) / (HALF_D * 2)) * mh;
+
+  mctx.fillStyle = '#0284c7';
+  mctx.fillRect(0, toY(-980) - 3, mw, 6);
+  mctx.fillRect(0, toY(620) - 3, mw, 6);
+
+  mctx.fillStyle = '#57534e';
+  for (const r of roads) {
+    mctx.fillRect(toX(r.x - r.w/2), toY(r.z - r.d/2), Math.max(2, (r.w/(HALF_W*2))*mw), Math.max(2, (r.d/(HALF_D*2))*mh));
+  }
+
+  mctx.fillStyle = '#facc15';
+  mctx.beginPath();
+  mctx.arc(toX(target.x), toY(target.z), 4.5, 0, Math.PI * 2);
+  mctx.fill();
+
+  mctx.fillStyle = '#4ade80';
+  mctx.beginPath();
+  mctx.arc(toX(player.x), toY(player.z), 4, 0, Math.PI * 2);
+  mctx.fill();
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
